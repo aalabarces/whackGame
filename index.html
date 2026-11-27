@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Topos</title>
+<style>
+  /* The promo video's two faces, served from ../fonts/ so the wall needs no
+     network: Outfit for the big type, DM Sans for the small spaced capitals. Both
+     are variable fonts, so one file covers every weight the game asks for. Their
+     licences (SIL OFL) sit beside them. TextFactory.loadFonts() waits for them
+     before any text is built; if a file is missing the game falls back to the
+     system face it used to use. */
+  @font-face {
+    font-family: 'Outfit';
+    src: url('fonts/Outfit-Variable.ttf') format('truetype');
+    font-weight: 100 900;
+    font-display: block;
+  }
+  /* The two heaviest weights again as STATIC files, declared after the variable
+     one so they win for 800 and 900. The variable font's glyphs are built from
+     overlapping contours, which show up as stray lines inside OUTLINED letters
+     (the stroke follows every contour); the static instances have the overlaps
+     merged. Same typeface, same licence. */
+  @font-face {
+    font-family: 'Outfit';
+    src: url('fonts/Outfit-800.woff2') format('woff2');
+    font-weight: 800;
+    font-display: block;
+  }
+  @font-face {
+    font-family: 'Outfit';
+    src: url('fonts/Outfit-900.woff2') format('woff2');
+    font-weight: 900;
+    font-display: block;
+  }
+  @font-face {
+    font-family: 'DM Sans';
+    src: url('fonts/DMSans-Variable.ttf') format('truetype');
+    font-weight: 100 1000;
+    font-display: block;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #061525;
+  }
+  /* Stop the browser interpreting swipes as scroll or pinch gestures -- without
+     this, sweeping a hand across the field scrolls the page instead. */
+  body, canvas {
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #app {
+    position: fixed;
+    inset: 0;
+  }
+  #fatal {
+    position: fixed;
+    inset: 0;
+    display: none;
+    padding: 6vh 8vw;
+    box-sizing: border-box;
+    color: #f2f5f8;
+    background: #061525;
+    font: 16px/1.6 Verdana, Geneva, sans-serif;
+    white-space: pre-wrap;
+  }
+  #fatal h1 { font-size: 22px; color: #f2913d; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="fatal"><h1>Topos no pudo iniciarse</h1><pre id="fatal-detail"></pre></div>
+
+<!--
+  Classic scripts, deliberately not ES modules. Module scripts are blocked by
+  CORS over file://, so `type="module"` would break the double-click-to-play
+  case that the vendored PixiJS exists to support. It is also why config.js is a
+  `const CONFIG = {...}` and not a fetched .json.
+
+  These files declare bare top-level ES6 classes. A top-level `class` creates a
+  *lexical* global binding, not a property on `window`, which has three
+  consequences worth knowing before editing this list:
+
+    - Later scripts see earlier classes by their bare name. That is how the
+      whole thing wires up -- there is no import and no namespace object.
+    - `window.Game` is undefined even after src/game.js loads. Do not look for
+      these on window; the bootstrap below uses the bare identifier.
+    - THE ORDER BELOW IS THE DEPENDENCY GRAPH. Constructors run at
+      `new Game(...)` time rather than at load time, so strictly only the
+      identifiers have to exist by then -- but keeping the order honest is what
+      makes that legible.
+
+  PixiJS must load first: it declares the global PIXI that the view classes use.
+  It lives in lib/ so this folder is SELF-CONTAINED: uploaded on its own (GitHub
+  Pages, any static host) it needs nothing from the rest of the repository. lib/
+  holds byte-identical copies of vendor/pixi.min.js and client/screen-fit.js /
+  touch-client.js, which blocksGame/ and balloonGame/ still load from the repo
+  root; a test fails if the copies drift. See vendor/README.md for the version.
+-->
+<script src="lib/pixi.min.js"></script>
+
+<!-- leaves: no dependencies of their own -->
+<script src="src/config.js"></script>
+<!--
+  Picks the logical canvas from the viewport (height fixed at 1080, width follows
+  the aspect) so the wall's modules -- 366x1032 each, 1 to 5 across -- fill the
+  screen instead of letterboxing. A copy of client/screen-fit.js (see above). It
+  only DECLARES the class here; the bootstrap below applies it before `new Game`.
+-->
+<script src="lib/screen-fit.js"></script>
+<script src="src/strings.js"></script>
+<script src="src/rng.js"></script>
+<script src="src/easing.js"></script>
+<script src="src/stagger.js"></script>
+<script src="src/storage-probe.js"></script>
+
+<!-- pure logic: no DOM, no Pixi, all unit-tested by tests/run.js -->
+<script src="src/tween.js"></script>
+<script src="src/grid-geometry.js"></script>
+<!-- before settings-store: describe() reports the per-team column split -->
+<script src="src/split-field.js"></script>
+<script src="src/settings-store.js"></script>
+<!-- after settings-store: TEXTS is resolveTexts()' first result -->
+<script src="src/texts.js"></script>
+<script src="src/mole-model.js"></script>
+<script src="src/field-model.js"></script>
+<!-- names MoleModel.ROLE and SplitField -->
+<script src="src/spawner.js"></script>
+<!-- names MoleModel.ROLE and Spawner.candidateCells -->
+<script src="src/bad-spawner.js"></script>
+<script src="src/touch-resolver.js"></script>
+<script src="src/session-timer.js"></script>
+<script src="src/team-scores.js"></script>
+<script src="src/state-machine.js"></script>
+
+<!-- browser and Pixi -->
+<script src="src/logo-store.js"></script>
+<script src="src/pointer-input.js"></script>
+<!-- synthesised sound (Web Audio, no files); after settings-store, before game -->
+<script src="src/audio.js"></script>
+<script src="src/layout.js"></script>
+<script src="src/text-factory.js"></script>
+<script src="src/placeholder-logo.js"></script>
+<script src="src/texture-factory.js"></script>
+<!-- before mole-view: MoleView uses Glyphs.draw for the special star and the bad X -->
+<script src="src/glyphs.js"></script>
+<script src="src/mole-view.js"></script>
+<!-- before field-view: it owns the ring / "+1" bursts -->
+<script src="src/hit-effect.js"></script>
+<script src="src/field-view.js"></script>
+<script src="src/pointer-overlay.js"></script>
+<script src="src/hud.js"></script>
+<!-- before the screens that show the two team names in the corners -->
+<script src="src/team-captions.js"></script>
+<script src="src/countdown-screen.js"></script>
+<script src="src/attract-screen.js"></script>
+<script src="src/time-up-card.js"></script>
+<!-- before winner-screen: the results confetti -->
+<script src="src/confetti.js"></script>
+<script src="src/winner-screen.js"></script>
+<script src="src/play-controller.js"></script>
+
+<!-- the orchestrator last: it names every class above -->
+<script src="src/game.js"></script>
+
+<!--
+  Optional lidar bridge. It dispatches ordinary synthetic PointerEvents, so
+  nothing in src/ knows it exists and mouse play is unaffected when it is
+  absent -- on a static host with no lidar it just retries its WebSocket quietly
+  in the background and logs a connection error each time; delete this tag for a
+  phone / tablet / mouse-only deployment. A copy of client/touch-client.js.
+-->
+<script src="lib/touch-client.js" data-mapping="stretch"></script>
+<!--
+  "stretch", not "contain": ScreenFit makes the canvas cover the whole viewport,
+  so the wall's edges ARE the canvas's edges. "contain" would letterbox the wall
+  using config.json's width_px/height_px, and any mismatch between that and the
+  viewport's aspect would shift every touch.
+-->
+
+
+<script>
+  'use strict';
+  (function () {
+    function fail(err) {
+      var box = document.getElementById('fatal');
+      document.getElementById('fatal-detail').textContent =
+        String((err && err.stack) || err);
+      box.style.display = 'block';
+    }
+    // A file that throws before its class statement never creates the binding,
+    // so this handler is the only thing that will surface a mid-file failure.
+    // Keep it first.
+    window.addEventListener('error', function (e) { fail(e.error || e.message); });
+    window.addEventListener('unhandledrejection', function (e) { fail(e.reason); });
+    try {
+      if (typeof PIXI === 'undefined') {
+        throw new Error('PixiJS did not load. Expected lib/pixi.min.js');
+      }
+      // `Game` and `CONFIG` are lexical globals from src/, NOT window.Game.
+      // `typeof` on an undeclared name is safe (no ReferenceError), which is
+      // what makes this a usable guard against a 404 on a script tag.
+      if (typeof Game === 'undefined') {
+        throw new Error('src/game.js did not load, or threw before declaring Game.');
+      }
+      // The logical canvas follows the display: height 1080, width from the
+      // viewport's aspect. MUST precede `new Game`, because every view reads
+      // CONFIG.screen when it is constructed. 16:9 resolves to 1920x1080 as ever.
+      if (typeof ScreenFit === 'undefined') {
+        throw new Error('lib/screen-fit.js did not load.');
+      }
+      var fit = ScreenFit.apply(CONFIG, window);
+      // For the dashboard, which runs in its own window and so cannot measure the
+      // wall itself: it reads the last size the game booted at.
+      ScreenFit.remember(window, 'whackgame.screen', fit);
+      // The canvas is fixed at construction, so if the window later changes shape
+      // (a kiosk entering fullscreen after load) reload -- but only from the
+      // attract screen, where there is nothing to lose.
+      ScreenFit.reloadOnReshape(window, fit, function () {
+        return !!(window.game && window.game.state && window.game.state.name === 'ATTRACT');
+      });
+
+      // The whole application. The constructor wires everything synchronously
+      // and exposes the unavoidable async tail -- app.init() and the logo
+      // texture -- as .ready.
+      window.game = new Game(document.getElementById('app'), CONFIG);
+      window.game.ready.then(function () {
+        // The window error listener above is not in the capture phase, so a 404
+        // on the bridge script raises nothing at all. Without this line, "touch
+        // does nothing" would come with no clue anywhere.
+        if (!window.TouchClient) {
+          console.info('No lidar bridge loaded (lib/touch-client.js). Mouse play only.');
+        }
+      }, fail);
+    } catch (err) {
+      fail(err);
+    }
+  })();
+</script>
+</body>
+</html>

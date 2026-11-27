@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>topos &middot; panel</title>
+<!--
+  The admin panel for whackGame/. It sets the mode, the field size, the round
+  length -- the LOOK of the event: the mole logo, the two teams' names and
+  colours, the background (colour, picture, picture opacity) and the bad
+  square's on/off, colour and picture -- and every WORD the game says to a
+  player, from the title on the idle screen to the word under each score.
+
+  THREE TABS: Juego (what it does), Aspecto (what it looks like), Textos (what
+  it says).
+
+  The Juego tab leads with a DIFFICULTY: Fácil, Normal, Difícil take their
+  numbers from CONFIG.levels, so most operators never see a millisecond.
+
+  THE LIST STILL STOPS SOMEWHERE, though it stops further out than it did.
+  Behind the Personalizado level, the Juego tab hands the operator ten numbers
+  -- both ramps (how often a pair appears and how long a mole lives, at each
+  end), the special cadence, what an ordinary and a special mole are worth, and
+  the bad square's cost and cadence -- because an operator running an event
+  asked for them. Everything else that
+  decides how the game plays -- the alive cap, the jitter, the cell cooldown,
+  the special's shortened life, the split policy, the cross-half share -- is
+  still a DESIGN decision whose value was argued in a comment in src/config.js,
+  and putting one of those here would make the argument advisory: the reasoning
+  would stay in the file and the number would come from somewhere else.
+
+  The two ramps ship MOVING TOGETHER (see CONFIG.ramp: a round gets faster, not
+  more crowded) and can now be pulled apart, so the Ritmo readout states the
+  consequence in the units that matter -- expected moles on screen per team,
+  against the alive cap.
+
+  The ten that did move did NOT get a second copy of their value: every one
+  defaults to null, meaning "use the number config.js argues for", and the
+  dashboard shows that number as the box's placeholder. See the header of
+  settings-store.js, and the tests that enforce the boundary mechanically.
+
+  A LAPTOP TOOL, not a wall page. It deliberately does the opposite of the game
+  and of debug/index.html on three counts: it scrolls, it allows text selection,
+  and it does NOT load client/touch-client.js. Synthetic touch pointers landing
+  on number spinners is actively harmful, and +/-30 mm accuracy makes a
+  keyboard form unusable by wall-touch anyway.
+
+  Run:
+      python -u tools/devserver.py --port 8099    # from the repo root
+      open http://localhost:8099/whackGame/dashboard/
+
+  It MUST be served, not opened as a file. Browsers give file:// documents
+  opaque origins -- Chrome a unique one per document -- so anything saved here
+  would be invisible to the game, and Chrome disables IndexedDB for file://
+  outright. The page detects that and refuses rather than reporting "Guardado"
+  and configuring nothing; see the banner below.
+
+  Numbers, names and colours live in localStorage under whackgame.settings.
+  The three images (logo, background, bad square) live as Blobs in IndexedDB,
+  because localStorage caps around 5 MB and holds only strings, so an image
+  would have to be base64'd into the same budget as the settings.
+
+  Both classes below are shared verbatim with the game -- one schema, one set of
+  limits, one validator. The min/max on every input is generated from
+  SettingsStore.limits() rather than typed into this HTML, because the moment a
+  limit exists in two places the second one drifts.
+-->
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d10;
+    --card: #121822;
+    --line: #232c3a;
+    --ink: #cfd6df;
+    --dim: #6d7a8a;
+    --ok: #5ec88a;
+    --warn: #e8c04a;
+    --bad: #e85d75;
+    --accent: #f5cf47;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  body { padding: 28px 20px 80px; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+
+  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: .04em; }
+  h1 + p { margin: 0 0 24px; color: var(--dim); }
+
+  fieldset {
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--card); padding: 18px 20px; margin: 0 0 18px;
+  }
+
+  /* The three tabs. A row of buttons over a hairline, the live one lifted onto
+     the accent -- enough to see from across the desk, and no taller than it has
+     to be: this is a form, and the form is what the page is for. */
+  .tabs { display: flex; gap: 4px; margin: 0 0 18px; border-bottom: 1px solid var(--line); }
+  button.tab {
+    border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0;
+    background: none; color: var(--dim); padding: 9px 18px; margin-bottom: -1px;
+  }
+  button.tab:hover { color: var(--ink); }
+  button.tab.on {
+    color: var(--ink); background: var(--card);
+    border-color: var(--line); border-bottom-color: var(--card);
+  }
+  /* A tab holding a field the save just refused. Without it, an error in a
+     panel you are not looking at is an error you never find. */
+  button.tab.has-errors { color: var(--bad); }
+  button.tab.has-errors::after { content: ' •'; }
+  legend { padding: 0 6px; color: var(--dim); text-transform: uppercase; letter-spacing: .12em; font-size: 11px; }
+
+  .row { display: flex; gap: 18px; flex-wrap: wrap; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { color: var(--dim); }
+  .field .lim { color: var(--dim); opacity: .75; font-size: 11px; }
+  input[type=number], input[type=text], select {
+    width: 120px; padding: 7px 9px;
+    background: #0b1017; color: var(--ink);
+    border: 1px solid var(--line); border-radius: 5px;
+    font: inherit;
+  }
+  /* Wider than the number inputs: it holds words, not two digits. */
+  select { width: 180px; }
+  input.name { width: 200px; }
+  input[type=color] {
+    width: 54px; height: 34px; padding: 2px;
+    background: #0b1017; border: 1px solid var(--line); border-radius: 5px; cursor: pointer;
+  }
+  input[type=range] { width: 220px; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+  .team { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; margin: 0 0 14px; }
+  /* The Textos section: one block per group, and inside it a grid that reflows
+     from four columns on a laptop to one on a phone. The boxes stretch because
+     they hold sentences, not the two digits a number input holds. */
+  .textgroup { margin: 0 0 20px; }
+  .textgroup:last-child { margin-bottom: 0; }
+  .textgroup h3 {
+    margin: 0 0 10px; font-size: 11px; font-weight: 600;
+    color: var(--dim); text-transform: uppercase; letter-spacing: .12em;
+  }
+  .textgrid {
+    display: grid; gap: 12px 18px;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+  .textgrid input[type=text] { width: 100%; }
+  .textgrid input::placeholder { color: var(--dim); opacity: .7; }
+  button.small { padding: 5px 10px; font-size: 12px; }
+  .inline { display: flex; align-items: center; gap: 8px; }
+  input:focus { outline: none; border-color: var(--accent); }
+  input:invalid, input.bad { border-color: var(--bad); }
+
+  .readout {
+    margin: 16px 0 0; padding: 12px 14px;
+    background: #0b1017; border: 1px solid var(--line); border-radius: 6px;
+    white-space: pre-wrap;
+  }
+  .readout b { color: var(--ink); font-weight: 600; }
+  .readout .n { color: var(--accent); font-weight: 600; }
+  .good { color: var(--ok); }
+  .warn { color: var(--warn); }
+  .bad { color: var(--bad); }
+  .dim { color: var(--dim); }
+
+  .logo-row { display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; }
+  /* A checkerboard, because a white or transparent logo on a dark panel is
+     invisible and the operator would conclude the upload had failed. */
+  .swatch {
+    width: 220px; height: 220px; border-radius: 6px; border: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+    background-color: #cfd6df;
+    background-image:
+      linear-gradient(45deg, #9aa5b1 25%, transparent 25%, transparent 75%, #9aa5b1 75%),
+      linear-gradient(45deg, #9aa5b1 25%, transparent 25%, transparent 75%, #9aa5b1 75%);
+    background-size: 22px 22px;
+    background-position: 0 0, 11px 11px;
+  }
+  .swatch img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  /* The background and bad-square previews are a PICTURE OVER A COLOUR, drawn
+     the way the game draws them, so the colour and the opacity slider are
+     judged against the real thing. */
+  .swatch.look { position: relative; background-image: none; }
+  .swatch.look.wide { width: 320px; height: 180px; }
+  .swatch.look img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; }
+  .swatch.look.wide img { object-fit: cover; }
+  .swatch.look.bad { border-radius: 17%; }
+  .swatch.look svg { position: absolute; inset: 14%; width: 72%; height: 72%; }
+  .swatch.empty { background: #0b1017; color: var(--dim); font-size: 11px; text-align: center; padding: 12px; }
+  /* The logo at the size the current field implies. This is the preview that
+     earns its keep: a 4000 px mark looks immaculate at 220 px and turns to mush
+     at 97. */
+  .blockpreview {
+    border-radius: 8px; border: 1px solid var(--line);
+    background: #2b3444;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .blockpreview img { object-fit: contain; }
+  .meta { color: var(--dim); }
+  .meta .k { display: inline-block; min-width: 84px; }
+
+  button {
+    font: inherit; padding: 9px 16px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line); background: #1a2230; color: var(--ink);
+  }
+  button:hover { border-color: var(--dim); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #10151c; border-color: var(--accent); font-weight: 600; }
+  .actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .actions a { color: var(--accent); }
+
+  ul.errors { margin: 14px 0 0; padding: 0 0 0 18px; color: var(--bad); }
+  #saved { margin: 16px 0 0; }
+  #saved summary { cursor: pointer; color: var(--ok); }
+  #saved pre {
+    margin: 10px 0 0; padding: 12px; overflow-x: auto;
+    background: #0b1017; border: 1px solid var(--line); border-radius: 6px; color: var(--dim);
+  }
+
+  #fileonly {
+    margin: 0 0 24px; padding: 16px 18px; border-radius: 8px;
+    border: 1px solid var(--bad); background: #1c1216; color: var(--ink);
+  }
+  #fileonly b { color: var(--bad); }
+  #fileonly code { color: var(--accent); }
+
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>topos &middot; panel</h1>
+<p>Configuración de <code>whackGame/</code>. Se aplica en la próxima ronda del juego.</p>
+<p class="meta" id="wall-size"></p>
+
+<div id="fileonly" hidden>
+  <p><b>Abr&iacute; esta p&aacute;gina a trav&eacute;s del servidor de desarrollo.</b></p>
+  <p>Ejecut&aacute; <code>python -u tools/devserver.py --port 8099</code> en la ra&iacute;z del
+  repositorio y abr&iacute; <code>http://localhost:8099/whackGame/dashboard/</code>.</p>
+  <p class="meta">Con <code>file://</code> el navegador le da a esta p&aacute;gina un origen distinto
+  al del juego, as&iacute; que nada de lo guardado ac&aacute; llegar&iacute;a nunca hasta &eacute;l &mdash; y de todos
+  modos dir&iacute;a &ldquo;Guardado&rdquo;. Por eso el formulario est&aacute; oculto en lugar de solo avisarte.</p>
+</div>
+
+<form id="form" novalidate hidden>
+
+  <!--
+    Three tabs, because the form outgrew one page: what the game DOES, what it
+    LOOKS LIKE, and what it SAYS. The panels all stay in the DOM -- read() reads
+    every input on every recompute and save() validates all of them, so a tab
+    nobody opened is still saved. That is also the trap: a number input that
+    fails native validation inside a HIDDEN panel cannot be focused, so
+    reportValidity() would refuse to submit with nothing on screen explaining
+    why. DashboardForm.revealFor() opens the offending tab first; see save().
+  -->
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab" data-panel="play" role="tab">Juego</button>
+    <button type="button" class="tab" data-panel="look" role="tab">Aspecto</button>
+    <button type="button" class="tab" data-panel="sound" role="tab">Sonido</button>
+    <button type="button" class="tab" data-panel="texts" role="tab">Textos</button>
+  </div>
+
+  <section class="panel" data-panel="play">
+
+  <fieldset>
+    <legend>Modo</legend>
+    <div class="row">
+      <div class="field">
+        <label for="mode">Reglas</label>
+        <!-- Options are built from CONFIG.modeOrder at render time, not typed
+             here: the moment an option list exists in two places the second one
+             drifts. Same rule applyLimits() follows for min/max. -->
+        <select id="mode"></select>
+      </div>
+    </div>
+    <div class="readout" id="mode-help"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Cancha</legend>
+    <div class="row">
+      <div class="field">
+        <label for="cols">Ancho (casillas)</label>
+        <input type="number" id="cols" step="1" required>
+        <span class="lim" id="cols-lim"></span>
+      </div>
+      <div class="field">
+        <label for="rows">Alto (casillas)</label>
+        <input type="number" id="rows" step="1" required>
+        <span class="lim" id="rows-lim"></span>
+      </div>
+      <div class="field">
+        <label for="seconds">Tiempo por ronda (segundos)</label>
+        <input type="number" id="seconds" step="1" required>
+        <span class="lim" id="seconds-lim"></span>
+      </div>
+    </div>
+
+    <div class="readout" id="readout"></div>
+  </fieldset>
+
+  <!--
+    Difficulty, and the tuning boxes behind its last option.
+
+    Fácil / Normal / Difícil take their numbers from CONFIG.levels, so most
+    operators never see a millisecond. Personalizado opens the boxes below:
+    each one's min, max and PLACEHOLDER come from SettingsStore.playFields at
+    render time, so the grey number in an empty box is the one config.js argues
+    for, read from it rather than typed here. Empty means "use that one",
+    exactly as a blank team name does.
+  -->
+  <fieldset>
+    <legend>Dificultad</legend>
+    <div class="row">
+      <div class="field">
+        <label for="difficulty">Nivel</label>
+        <!-- Built from CONFIG.levelOrder at render time, like the mode picker
+             above and for the same reason. -->
+        <select id="difficulty"></select>
+      </div>
+    </div>
+    <div class="readout" id="difficulty-help"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Ritmo</legend>
+    <!-- The boxes are SHOWN AND ENABLED only on Personalizado; every other
+         level takes its numbers from CONFIG.levels. They are disabled rather
+         than merely hidden because a hidden control that fails native
+         validation cannot be focused, which would refuse the submit with
+         nothing on screen -- the same trap the tabs set. The READOUTS below
+         stay visible at every level: they are how an operator sees what the
+         level they picked actually does. -->
+    <p class="meta" style="margin:0 0 14px" id="play-help" data-tuning></p>
+    <div class="row" data-tuning>
+      <div class="field">
+        <label for="play-spawnStartMs">Aparición · al empezar (ms)</label>
+        <input type="number" id="play-spawnStartMs" step="10">
+        <span class="lim" id="play-spawnStartMs-lim"></span>
+      </div>
+      <div class="field">
+        <label for="play-spawnEndMs">Aparición · al terminar (ms)</label>
+        <input type="number" id="play-spawnEndMs" step="10">
+        <span class="lim" id="play-spawnEndMs-lim"></span>
+      </div>
+      <div class="field">
+        <label for="play-lifetimeStartMs">Duran · al empezar (ms)</label>
+        <input type="number" id="play-lifetimeStartMs" step="10">
+        <span class="lim" id="play-lifetimeStartMs-lim"></span>
+      </div>
+      <div class="field">
+        <label for="play-lifetimeEndMs">Duran · al terminar (ms)</label>
+        <input type="number" id="play-lifetimeEndMs" step="10">
+        <span class="lim" id="play-lifetimeEndMs-lim"></span>
+      </div>
+      <div class="field">
+        <label for="play-specialEveryNPairs">Especial cada (pares)</label>
+        <input type="number" id="play-specialEveryNPairs" step="1">
+        <span class="lim" id="play-specialEveryNPairs-lim"></span>
+      </div>
+    </div>
+    <div class="readout" id="play-readout"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Puntaje</legend>
+    <div class="row" data-tuning>
+      <div class="field">
+        <label for="play-pointsNormal">Topo común (+)</label>
+        <input type="number" id="play-pointsNormal" step="1">
+        <span class="lim" id="play-pointsNormal-lim"></span>
+      </div>
+      <div class="field">
+        <label for="play-pointsSpecial">Topo especial (+)</label>
+        <input type="number" id="play-pointsSpecial" step="1">
+        <span class="lim" id="play-pointsSpecial-lim"></span>
+      </div>
+      <div class="field">
+        <label for="play-badPenalty">Cuadrado malo (−)</label>
+        <input type="number" id="play-badPenalty" step="1">
+        <span class="lim" id="play-badPenalty-lim"></span>
+      </div>
+    </div>
+    <div class="readout" id="points-readout"></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Cuadrado malo</legend>
+    <div class="row">
+      <div class="field">
+        <label for="bad-enabled">Aparece en el juego</label>
+        <div class="inline"><input type="checkbox" id="bad-enabled">
+          <span class="meta">sí</span></div>
+      </div>
+      <!-- Marked one by one, not as a row: the checkbox beside them is the
+           operator's whatever the level is. -->
+      <div class="field" data-tuning>
+        <label for="play-badEveryMinPct">Cada · mínimo (% de la ronda)</label>
+        <input type="number" id="play-badEveryMinPct" step="1">
+        <span class="lim" id="play-badEveryMinPct-lim"></span>
+      </div>
+      <div class="field" data-tuning>
+        <label for="play-badEveryMaxPct">Cada · máximo (% de la ronda)</label>
+        <input type="number" id="play-badEveryMaxPct" step="1">
+        <span class="lim" id="play-badEveryMaxPct-lim"></span>
+      </div>
+    </div>
+    <p class="meta" id="bad-help"></p>
+    <div class="readout" id="bad-readout"></div>
+    <p style="margin:16px 0 0" data-tuning><button type="button" class="small" id="play-reset"></button></p>
+  </fieldset>
+
+  </section>
+
+  <section class="panel" data-panel="look" hidden>
+
+  <fieldset>
+    <legend>Equipos</legend>
+    <!-- One row per team, built from CONFIG.teams at render time (applyTeams in
+         dashboard.js), not typed here: the moment a team list exists in two
+         places the second one drifts. A blank name, or a colour left on its
+         default, is stored as null -- "use the shipped one". -->
+    <div id="teams"></div>
+    <p class="meta" style="margin:0">El nombre se muestra en mayúsculas, hasta
+      <span id="name-max"></span> caracteres. Los colores valen para los topos, la
+      barra, los puntajes y la mitad de cada equipo.</p>
+    <div class="readout" id="teams-warn" hidden></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Fondo</legend>
+    <div class="logo-row">
+      <div>
+        <div class="swatch look wide empty" id="bg-swatch">sin imagen</div>
+        <p class="meta" style="margin:10px 0 0">vista previa: imagen sobre el color</p>
+      </div>
+      <div style="flex:1 1 280px; min-width:260px">
+        <div class="row">
+          <div class="field">
+            <label for="bg-color">Color de fondo</label>
+            <div class="inline">
+              <input type="color" id="bg-color">
+              <button type="button" class="small" id="bg-color-reset">Restaurar</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="bg-alpha">Opacidad de la imagen: <span id="bg-alpha-val"></span></label>
+            <input type="range" id="bg-alpha" min="0" max="100" step="1">
+          </div>
+        </div>
+        <p class="meta" id="bg-meta"></p>
+        <p><input type="file" id="bg-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"></p>
+        <p><button type="button" id="bg-remove">Quitar imagen</button></p>
+        <p class="meta" id="bg-warn"></p>
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Campo de juego</legend>
+    <p class="meta" style="margin-top:0">El panel donde aparecen los bloques, por encima del fondo. En el modo Separado, cada mitad lleva un leve tinte de su equipo sobre este color.</p>
+    <div class="row">
+      <div class="field">
+        <label for="field-color">Color del campo</label>
+        <div class="inline">
+          <input type="color" id="field-color">
+          <button type="button" class="small" id="field-color-reset">Restaurar</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="field-alpha">Opacidad del campo: <span id="field-alpha-val"></span></label>
+        <input type="range" id="field-alpha" min="0" max="100" step="1">
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Cuadrado malo</legend>
+    <div class="logo-row">
+      <div>
+        <div class="swatch look empty" id="bad-swatch">sin imagen</div>
+        <p class="meta" style="margin:10px 0 0">vista previa: el color es el borde; sin imagen lleva una cruz</p>
+      </div>
+      <div style="flex:1 1 280px; min-width:260px">
+        <div class="row">
+          <div class="field">
+            <label for="bad-color">Color</label>
+            <div class="inline">
+              <input type="color" id="bad-color">
+              <button type="button" class="small" id="bad-color-reset">Restaurar</button>
+            </div>
+          </div>
+        </div>
+        <!-- Whether it appears at all, what it costs and how often it comes
+             round are in the Juego tab: this one is the colour and the
+             picture. -->
+        <p class="meta" id="bad-meta"></p>
+        <p><input type="file" id="bad-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"></p>
+        <p><button type="button" id="bad-remove">Quitar imagen</button></p>
+        <p class="meta" id="bad-warn"></p>
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Logo del topo</legend>
+    <div class="logo-row">
+      <div>
+        <div class="swatch empty" id="logo-swatch">sin logo</div>
+        <p class="meta" style="margin:10px 0 0">tama&ntilde;o real, sobre un damero</p>
+      </div>
+      <div>
+        <div class="blockpreview" id="blockpreview"></div>
+        <p class="meta" style="margin:10px 0 0" id="blockpreview-caption"></p>
+      </div>
+      <div style="flex:1 1 240px; min-width:240px">
+        <p class="meta" id="logo-meta"></p>
+        <p><input type="file" id="logo-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"></p>
+        <p><button type="button" id="logo-remove">Quitar logo</button></p>
+        <p class="meta" id="logo-warn"></p>
+      </div>
+    </div>
+  </fieldset>
+
+  </section>
+
+  <section class="panel" data-panel="sound" hidden>
+
+  <fieldset>
+    <legend>Sonido</legend>
+    <div class="row">
+      <div class="field">
+        <label for="music-on">Música de fondo</label>
+        <div class="inline"><input type="checkbox" id="music-on">
+          <span class="meta">sí</span></div>
+      </div>
+      <div class="field">
+        <label for="music-volume">Volumen de la música: <span id="music-volume-val"></span></label>
+        <input type="range" id="music-volume" min="0" max="100" step="1">
+        <span class="lim" id="music-volume-lim"></span>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="sfx-on">Efectos de sonido</label>
+        <div class="inline"><input type="checkbox" id="sfx-on">
+          <span class="meta">sí</span></div>
+      </div>
+      <div class="field">
+        <label for="sfx-volume">Volumen de los efectos: <span id="sfx-volume-val"></span></label>
+        <input type="range" id="sfx-volume" min="0" max="100" step="1">
+        <span class="lim" id="sfx-volume-lim"></span>
+      </div>
+    </div>
+    <p class="meta" id="sound-help"></p>
+    <p><button type="button" id="sound-test"></button></p>
+  </fieldset>
+
+  </section>
+
+  <section class="panel" data-panel="texts" hidden>
+
+  <fieldset>
+    <legend>Textos</legend>
+    <!-- One box per entry in SettingsStore.TEXT_FIELDS, grouped by the screen
+         it appears on and built at render time (applyTextFields in
+         dashboard.js), not typed here: the moment a list of strings exists in
+         two places the second one drifts. An empty box is stored as nothing at
+         all -- "use the word the game ships" -- which is why every box shows
+         that word as its placeholder. -->
+    <p class="meta" id="texts-help" style="margin:0 0 16px"></p>
+    <div id="texts"></div>
+    <p style="margin:16px 0 0"><button type="button" class="small" id="texts-reset"></button></p>
+  </fieldset>
+
+  </section>
+
+  <div class="actions">
+    <button type="submit" class="primary" id="save">Guardar configuraci&oacute;n</button>
+    <button type="button" id="reset">Restaurar valores iniciales</button>
+    <a href="../index.html" target="_blank" rel="noopener">Abrir el juego &rarr;</a>
+  </div>
+
+  <ul class="errors" id="errors" hidden></ul>
+
+  <details id="saved" hidden>
+    <summary id="saved-summary">Guardado</summary>
+    <pre id="saved-json"></pre>
+  </details>
+
+</form>
+
+</div>
+
+<!--
+  The shared classes, reached at ../src/ and ../lib/ exactly as the game reaches
+  them. Classic scripts have no CORS restriction, so this resolves whether
+  served or not; load order is dependency order.
+-->
+<script src="../src/config.js"></script>
+<script src="../lib/screen-fit.js"></script>
+<script>
+  // The field limits depend on the canvas, and the canvas depends on the wall:
+  // the game derives it from its own viewport (client/screen-fit.js) and leaves
+  // the result in storage, since this page lives in a window of a different
+  // shape. Applied to CONFIG BEFORE anything below reads it. No record ->
+  // the shipped 1920x1080.
+  (function () {
+    var wall = ScreenFit.restore(CONFIG, window, 'whackgame.screen');
+    window.__wallNote = wall
+      ? 'Pantalla del juego: ' + wall.W + '×' + wall.H +
+        ' px lógicos. Los límites del campo salen de ese tamaño.'
+      : 'Pantalla del juego: aún no medida (se usa 1920×1080). ' +
+        'Abrí el juego una vez en la pantalla real.';
+  })();
+</script>
+<script src="../src/strings.js"></script>
+<script src="../src/storage-probe.js"></script>
+<script src="../src/grid-geometry.js"></script>
+<script src="../src/split-field.js"></script>
+<script src="../src/settings-store.js"></script>
+<script src="../src/audio.js"></script>
+<script src="../src/logo-store.js"></script>
+<script src="dashboard.js"></script>
+<script>
+  'use strict';
+  document.getElementById('wall-size').textContent = window.__wallNote;
+  window.dashboard = new DashboardForm(document, CONFIG);
+</script>
+</body>
+</html>
